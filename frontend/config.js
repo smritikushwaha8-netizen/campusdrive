@@ -1,1 +1,1 @@
-window.API_URL = 'http://localhost:3000'; // change to your Render URL
+window.API_URL = 'https://campusdrive-1.onrender.com'; // change to your Render URL
