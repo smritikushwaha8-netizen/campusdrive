@@ -1,0 +1,64 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CampusDrive</title>
+<style>
+body{margin:0 auto;max-width:760px;padding:24px;font:16px/1.5 system-ui,sans-serif;background:#eef1f6;color:#17264a}
+input,button{font:inherit;padding:8px 12px;margin:4px 4px 4px 0;border:1px solid #17264a;border-radius:4px}
+button{background:#17264a;color:#fff;cursor:pointer}
+li{background:#fff;padding:10px;margin:8px 0;list-style:none;overflow-wrap:anywhere}ul{padding:0}
+#meter{display:grid;grid-template-columns:repeat(15,1fr);gap:3px}#meter i{height:28px;background:linear-gradient(90deg,#e9a100 var(--f),#cfd6e4 var(--f))}
+#msg{font-weight:600;min-height:24px}iframe{width:100%;height:420px;border:0;background:#fff}
+</style>
+<h1>CampusDrive</h1><p id="msg" role="status"></p>
+<section id="login">
+<input id="email" type="email" placeholder="Email"><input id="password" type="password" placeholder="Password (8+ characters)"><button id="in">Log in</button>
+<p>New here? Fill the fields above, then add a club name to create a club, or an invite code to join one.</p>
+<input id="club" placeholder="New club name"><input id="code" placeholder="Invite code"><button id="up">Sign up</button></section>
+<section id="home" hidden>
+<p id="who"></p><div id="meter"></div><p id="usage"></p>
+<input id="file" type="file" accept=".pdf,.png,.jpg,.jpeg,.docx"><button id="send">Upload</button><button id="out">Log out</button>
+<div id="view"></div><h2>Files</h2><ul id="files"></ul><h2>Activity</h2><ul id="logs"></ul></section>
+<script src="config.js"></script>
+<script>
+const $=id=>document.getElementById(id), say=t=>$('msg').textContent=t;
+let token=sessionStorage.getItem('t'), me;
+async function api(path,opt={},raw){
+  say('Working…');
+  const r=await fetch(API_URL+path,{...opt,headers:{Authorization:'Bearer '+token,...opt.headers}});
+  if(!r.ok){const e=(await r.json().catch(()=>({}))).error||'Request failed';if(r.status==401&&token)logout();throw new Error(e)}
+  say('');return raw?r.blob():r.json();
+}
+const act=fn=>async()=>{try{await fn()}catch(e){say(e.message)}};
+const post=(p,body)=>api(p,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+function btn(text,fn){const b=document.createElement('button');b.textContent=text;b.onclick=act(fn);return b}
+function item(text,...more){const li=document.createElement('li');li.append(text,document.createElement('br'),...more);return li}
+function logout(){sessionStorage.clear();location.reload()}
+async function get(f,n,preview){
+  const blob=await api(`/api/files/${f.id}/download?version=${n}${preview?'&preview=1':''}`,{},true), url=URL.createObjectURL(blob);
+  if(preview){const el=document.createElement(blob.type.startsWith('image')?'img':'iframe');el.src=url;el.style.maxWidth='100%';$('view').replaceChildren(btn('Close preview',()=>$('view').replaceChildren()),el)}
+  else{const a=document.createElement('a');a.href=url;a.download=f.name;a.click()}
+}
+async function load(){
+  me=await api('/api/me');$('login').hidden=true;$('home').hidden=false;
+  $('who').textContent=`${me.name}: ${me.email} (${me.role})`+(me.inviteCode?`. Invite code: ${me.inviteCode}`:'');
+  const u=await api(`/api/tenants/${me.tenant}/usage`), mb=n=>(n/1048576).toFixed(2)+' MB', blocks=Math.round(u.quota/1048576);
+  $('meter').style.gridTemplateColumns=`repeat(${blocks},1fr)`;
+  $('meter').replaceChildren(...Array.from({length:blocks},(_,i)=>{const e=document.createElement('i');e.style.setProperty('--f',Math.max(0,Math.min(1,u.used/1048576-i))*100+'%');return e}));
+  $('usage').textContent=`${mb(u.used)} used, ${mb(u.remaining)} remaining of ${mb(u.quota)}`;
+  const files=await api('/api/files');
+  $('files').replaceChildren(...files.map(f=>{
+    const latest=f.versions[0], li=item(f.name,
+      btn('Download',()=>get(f,latest.number)),
+      btn('Share',async()=>{const s=await post(`/api/files/${f.id}/share`,{});prompt('Copy this link. It expires at '+new Date(s.expires_at).toLocaleTimeString(),s.url)}));
+    if(!f.name.toLowerCase().endsWith('.docx'))li.append(btn('Preview',()=>get(f,latest.number,true)));
+    if(me.role=='owner')li.append(btn('Delete',async()=>{if(confirm('Delete '+f.name+' and all its versions?')){await api('/api/files/'+f.id,{method:'DELETE'});await load()}}));
+    for(const v of f.versions){const d=document.createElement('div');d.append(`Version ${v.number}, ${mb(v.size)} `,btn('Get',()=>get(f,v.number)));
+      if(v!==latest)d.append(btn('Restore',async()=>{await post(`/api/files/${f.id}/restore/${v.number}`,{});await load()}));li.append(d)}
+    return li}));
+  if(!files.length)$('files').textContent='No files yet. Upload a PDF, PNG, JPG or DOCX.';
+  $('logs').replaceChildren(...(await api('/api/logs')).map(l=>item(`${l.user_email}: ${l.action} ${l.file_name}`,new Date(l.at).toLocaleString())));
+}
+$('in').onclick=act(async()=>{token='';token=(await post('/api/login',{email:$('email').value,password:$('password').value})).token;sessionStorage.setItem('t',token);await load()});
+$('up').onclick=act(async()=>say((await post('/api/signup',{email:$('email').value,password:$('password').value,tenantName:$('club').value,inviteCode:$('code').value})).message));
+$('send').onclick=act(async()=>{if(!$('file').files[0])return say('Choose a file first.');const d=new FormData();d.append('file',$('file').files[0]);await api('/api/files',{method:'POST',body:d});$('file').value='';await load();say('Uploaded.')});
+$('out').onclick=logout;
+if(token)act(load)();
+</script></html>
